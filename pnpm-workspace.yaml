@@ -23,6 +23,12 @@ overrides:
   'brace-expansion@1.1.18': '1.1.20'
   'brace-expansion@5.0.9': '5.0.11'
   'zod@4.4.3': '4.6.6'
+  dompurify@<3.5.0: ^3.5.0
+  react-router@>=6.0.0 <7.18.3: ^7.18.3
 minimumReleaseAgeExclude:
-  - dompurify@3.4.17
+  - dompurify@3.4.17 || 3.5.0
   - zod@4.6.6
+  - cross-spawn@7.1.0 || 7.1.1
+  - websocket-driver@0.8.0 || 0.8.1 || 0.8.2 || 0.8.3
+  - ws@8.23.0
+  - react-router@7.18.3
