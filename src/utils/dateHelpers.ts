@@ -48,10 +48,52 @@ export function formatDate(date: Date, timeZone?: string): string {
   });
 }
 
-/** The heat-map library indexes cells as YYYY/M/D (not YYYY/MM/DD). */
-function formatHeatMapDate(date: Date, timeZone?: string): string {
-  const [year, month, day] = formatDate(date, timeZone).split('/');
-  return `${Number(year)}/${Number(month)}/${Number(day)}`;
+interface CalendarDate {
+  year: number;
+  month: number;
+  day: number;
+}
+
+const DATE_ONLY_PATTERN = /^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/;
+
+/** Parse a date-only YYYY/MM/DD or YYYY-MM-DD string into calendar components. */
+function parseDateOnly(dateStr: string): CalendarDate | null {
+  const match = dateStr.trim().match(DATE_ONLY_PATTERN);
+  if (!match) {
+    return null;
+  }
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  date.setUTCHours(0, 0, 0, 0);
+
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
+    return null;
+  }
+
+  return { year, month, day };
+}
+
+function addCalendarDays(date: CalendarDate, days: number): CalendarDate {
+  // Use UTC arithmetic so DST transitions cannot drop or duplicate a day.
+  const dateUtc = new Date(0);
+  dateUtc.setUTCFullYear(date.year, date.month - 1, date.day + days);
+  dateUtc.setUTCHours(0, 0, 0, 0);
+
+  return {
+    year: dateUtc.getUTCFullYear(),
+    month: dateUtc.getUTCMonth() + 1,
+    day: dateUtc.getUTCDate(),
+  };
+}
+
+function formatCalendarDate(date: CalendarDate, padded: boolean): string {
+  const month = padded ? String(date.month).padStart(2, '0') : String(date.month);
+  const day = padded ? String(date.day).padStart(2, '0') : String(date.day);
+  return `${date.year}/${month}/${day}`;
 }
 
 function addDays(date: Date, days: number): Date {
@@ -65,11 +107,11 @@ function addDays(date: Date, days: number): Date {
 
 /** Parse either YYYY/MM/DD or YYYY-MM-DD */
 export function parseAnyYMD(dateStr: string): Date | null {
-  function tryParse(format: string): Date | null {
-    const dt = dateTime(dateStr.trim(), format);
-    return dt.isValid() ? dt.toDate() : null;
+  const parsed = parseDateOnly(dateStr);
+  if (!parsed) {
+    return null;
   }
-  return tryParse('YYYY/MM/DD') || tryParse('YYYY-MM-DD');
+  return new Date(parsed.year, parsed.month - 1, parsed.day);
 }
 
 export function splitCsv(input: string): string[] {
@@ -96,14 +138,34 @@ function getRenderShiftDays(weekStart: 'saturday' | 'sunday' | 'monday'): number
 }
 
 export function reverseShift(weekStart: 'saturday' | 'sunday' | 'monday', date: string): Date {
-  const dt = parseAnyYMD(date) || dateTime(date).toDate();
-  return addDays(dt, -1 * getRenderShiftDays(weekStart));
+  const renderShiftDays = getRenderShiftDays(weekStart);
+  const dateOnly = parseDateOnly(date);
+  if (dateOnly) {
+    const shifted = addCalendarDays(dateOnly, -renderShiftDays);
+    return new Date(shifted.year, shifted.month - 1, shifted.day);
+  }
+  const dt = dateTime(date).toDate();
+  return addDays(dt, -renderShiftDays);
+}
+
+/**
+ * Format a date-only string as padded YYYY/MM/DD after reversing the render
+ * shift for the active week start. Uses pure calendar arithmetic, so it is
+ * independent of the browser or dashboard timezone.
+ */
+export function formatReverseShiftDate(weekStart: 'saturday' | 'sunday' | 'monday', date: string): string {
+  const renderShiftDays = getRenderShiftDays(weekStart);
+  const dateOnly = parseDateOnly(date);
+  if (dateOnly) {
+    return formatCalendarDate(addCalendarDays(dateOnly, -renderShiftDays), true);
+  }
+  return formatDate(addDays(dateTime(date).toDate(), -renderShiftDays));
 }
 
 export function shiftHeatMapData(
   weekstart: 'saturday' | 'sunday' | 'monday',
   heatmapData: HeatmapValue[],
-  timeZone?: string
+  _timeZone?: string
 ): HeatmapValue[] {
   const renderShiftDays = getRenderShiftDays(weekstart);
   // Note: @uiw/react-heat-map no longer mutates value[].date in place (since
@@ -114,13 +176,16 @@ export function shiftHeatMapData(
     return heatmapData;
   }
   return heatmapData.map((d) => {
-    const dt = parseAnyYMD(d.date);
-    if (!dt) {
+    const dateOnly = parseDateOnly(d.date);
+    if (!dateOnly) {
       return d;
     }
     // Keep originalDate padded for Grafana/data-link lookups, but use the
     // exact key format expected by @uiw/react-heat-map for its cell match.
-    return { ...d, date: formatHeatMapDate(addDays(dt, renderShiftDays), timeZone) } as HeatmapValue;
+    return {
+      ...d,
+      date: formatCalendarDate(addCalendarDays(dateOnly, renderShiftDays), false),
+    } as HeatmapValue;
   });
 }
 
