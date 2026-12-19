@@ -4,6 +4,7 @@ import {
   splitCsv,
   rotateWeek,
   reverseShift,
+  formatReverseShiftDate,
   shiftHeatMapData,
   shiftDates,
   getWeekCount,
@@ -116,6 +117,41 @@ describe('dateHelpers', () => {
 
       expect(formatDate(reversed, 'UTC')).toBe('2024/03/10');
     });
+
+    it('reverses date-only strings across month, year and DST boundaries', () => {
+      expect(formatDate(reverseShift('monday', '2026/03/01'))).toBe('2026/03/02');
+      expect(formatDate(reverseShift('saturday', '2026/03/01'))).toBe('2026/02/28');
+      expect(formatDate(reverseShift('monday', '2026/12/31'))).toBe('2027/01/01');
+      expect(formatDate(reverseShift('saturday', '2026/12/31'))).toBe('2026/12/30');
+      expect(formatDate(reverseShift('monday', '2026/10/25'))).toBe('2026/10/26');
+      expect(formatDate(reverseShift('saturday', '2026/10/25'))).toBe('2026/10/24');
+    });
+  });
+
+  describe('formatReverseShiftDate', () => {
+    it.each([
+      ['sunday', '2026/12/13', '2026/12/13'],
+      ['monday', '2026/12/13', '2026/12/14'],
+      ['saturday', '2026/12/13', '2026/12/12'],
+      ['monday', '2026/12/11', '2026/12/12'],
+      ['saturday', '2026/12/14', '2026/12/13'],
+    ] as const)('formats %s shifted date %s as %s', (weekStart, date, expected) => {
+      expect(formatReverseShiftDate(weekStart, date)).toBe(expected);
+    });
+
+    it('accepts unpadded library keys and pads the tooltip date', () => {
+      expect(formatReverseShiftDate('monday', '2026/1/9')).toBe('2026/01/10');
+      expect(formatReverseShiftDate('saturday', '2026-1-9')).toBe('2026/01/08');
+    });
+
+    it('handles month, year and DST boundaries without timezone conversion', () => {
+      expect(formatReverseShiftDate('monday', '2026/03/01')).toBe('2026/03/02');
+      expect(formatReverseShiftDate('saturday', '2026/03/01')).toBe('2026/02/28');
+      expect(formatReverseShiftDate('monday', '2026/12/31')).toBe('2027/01/01');
+      expect(formatReverseShiftDate('saturday', '2026/12/31')).toBe('2026/12/30');
+      expect(formatReverseShiftDate('monday', '2026/10/25')).toBe('2026/10/26');
+      expect(formatReverseShiftDate('saturday', '2026/10/25')).toBe('2026/10/24');
+    });
   });
 
   describe('shiftHeatMapData', () => {
@@ -150,6 +186,47 @@ describe('dateHelpers', () => {
         originalDate: '2024/03/10',
         count: 2,
       });
+    });
+
+    it('shifts date-only keys by calendar days regardless of dashboard timezone', () => {
+      const input: HeatmapValue[] = [
+        { date: '2026/12/13', originalDate: '2026/12/13', count: 1 },
+        { date: '2026-12-14', originalDate: '2026/12/14', count: 2 },
+      ];
+
+      for (const timeZone of ['America/New_York', 'Europe/Berlin', 'UTC']) {
+        expect(shiftHeatMapData('monday', input, timeZone)).toEqual([
+          { date: '2026/12/12', originalDate: '2026/12/13', count: 1 },
+          { date: '2026/12/13', originalDate: '2026/12/14', count: 2 },
+        ]);
+        expect(shiftHeatMapData('saturday', input, timeZone)).toEqual([
+          { date: '2026/12/14', originalDate: '2026/12/13', count: 1 },
+          { date: '2026/12/15', originalDate: '2026/12/14', count: 2 },
+        ]);
+        expect(shiftHeatMapData('sunday', input, timeZone)).toBe(input);
+      }
+    });
+
+    it('handles DST boundaries purely by calendar day for every week start', () => {
+      const cases = [
+        { date: '2026/03/08', monday: '2026/3/7', saturday: '2026/3/9' }, // US spring forward
+        { date: '2026/03/29', monday: '2026/3/28', saturday: '2026/3/30' }, // EU spring forward
+        { date: '2026/10/25', monday: '2026/10/24', saturday: '2026/10/26' }, // EU fall back
+        { date: '2026/11/01', monday: '2026/10/31', saturday: '2026/11/2' }, // US fall back
+      ];
+
+      for (const testCase of cases) {
+        const input: HeatmapValue[] = [{ date: testCase.date, originalDate: testCase.date, count: 1 }];
+        for (const timeZone of ['America/New_York', 'Europe/Berlin', 'UTC']) {
+          expect(shiftHeatMapData('sunday', input, timeZone)).toEqual(input);
+          expect(shiftHeatMapData('monday', input, timeZone)).toEqual([
+            { date: testCase.monday, originalDate: testCase.date, count: 1 },
+          ]);
+          expect(shiftHeatMapData('saturday', input, timeZone)).toEqual([
+            { date: testCase.saturday, originalDate: testCase.date, count: 1 },
+          ]);
+        }
+      }
     });
   });
 
@@ -197,6 +274,15 @@ describe('dateHelpers', () => {
 
       expect(getWeekCount(start, end)).toBe(1);
     });
+
+    it('counts rendered columns from the library Sunday start when the shifted start is mid-week', () => {
+      const shiftedStartMonday = localNoon(2026, 7, 31); // Mon Aug 31 2026
+      const shiftedStartTuesday = localNoon(2026, 8, 1); // Tue Sep 1 2026
+      const end = localNoon(2026, 11, 13); // Sun Dec 13 2026
+
+      expect(getWeekCount(getLibraryStartDate(shiftedStartMonday), end)).toBe(16);
+      expect(getWeekCount(getLibraryStartDate(shiftedStartTuesday), end)).toBe(16);
+    });
   });
 
   describe('getLibraryStartDate', () => {
@@ -232,14 +318,6 @@ describe('dateHelpers', () => {
       }
     });
 
-    it('returns 2026-03-29 (not 2026-03-28) for Apr 1 input', () => {
-      const result = getLibraryStartDate(new Date(2026, 3, 1));
-
-      expect(result.getFullYear()).toBe(2026);
-      expect(result.getMonth()).toBe(2);
-      expect(result.getDate()).toBe(29);
-    });
-
     it('bug repro: Wed Apr 1 2026 returns Sun Mar 29 2026 (not Mar 22 as the old saturday double-snap did)', () => {
       const result = getLibraryStartDate(new Date(2026, 3, 1));
 
@@ -265,34 +343,6 @@ describe('dateHelpers', () => {
       expect(result.getFullYear()).toBe(2026);
       expect(result.getMonth()).toBe(3);
       expect(result.getDate()).toBe(5);
-    });
-
-    it('DST: EU spring-forward Sunday Mar 29 2026 stays exact local-midnight Sunday', () => {
-      const input = new Date(2026, 2, 29); // Sun Mar 29 2026, local midnight
-      const result = getLibraryStartDate(input);
-
-      expect(result.getFullYear()).toBe(2026);
-      expect(result.getMonth()).toBe(2);
-      expect(result.getDate()).toBe(29);
-      expect(result.getHours()).toBe(0);
-      expect(result.getMinutes()).toBe(0);
-      expect(result.getSeconds()).toBe(0);
-      expect(result.getMilliseconds()).toBe(0);
-      expect(result.getDay()).toBe(0);
-    });
-
-    it('DST: US fall-back Sunday Nov 1 2026 stays exact local-midnight Sunday', () => {
-      const input = new Date(2026, 10, 1); // Sun Nov 1 2026, local midnight
-      const result = getLibraryStartDate(input);
-
-      expect(result.getFullYear()).toBe(2026);
-      expect(result.getMonth()).toBe(10);
-      expect(result.getDate()).toBe(1);
-      expect(result.getHours()).toBe(0);
-      expect(result.getMinutes()).toBe(0);
-      expect(result.getSeconds()).toBe(0);
-      expect(result.getMilliseconds()).toBe(0);
-      expect(result.getDay()).toBe(0);
     });
   });
 

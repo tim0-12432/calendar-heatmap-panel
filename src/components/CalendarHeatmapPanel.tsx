@@ -11,8 +11,7 @@ import {
   shiftDates,
   rotateWeek,
   getWeekCount,
-  formatDate,
-  reverseShift,
+  formatReverseShiftDate,
   toLocalMidnight,
   getLibraryStartDate,
   endOfDay,
@@ -86,8 +85,8 @@ export const CalendarHeatmapPanel: React.FC<Props> = ({
   }, [heatmapData]);
 
   const [rawStartDate, rawEndDate] = useMemo(() => {
-    const rawStart = new Date(timeRange.from.valueOf());
-    const rawEnd = new Date(timeRange.to.valueOf());
+    const rawStart = toLocalMidnight(timeRange.from.valueOf(), timeZone);
+    const rawEnd = toLocalMidnight(timeRange.to.valueOf(), timeZone);
     if (!options.useTimeRangeOfData || data.series.length === 0) {
       return [rawStart, rawEnd];
     }
@@ -139,7 +138,8 @@ export const CalendarHeatmapPanel: React.FC<Props> = ({
     () => shiftDates(options.weekStart, [rawStartDate, rawEndDate]),
     [rawStartDate, rawEndDate, options.weekStart]
   );
-  const weekCount = useMemo(() => getWeekCount(shiftedStartDate, shiftedEndDate), [shiftedStartDate, shiftedEndDate]);
+  const libStartDate = useMemo(() => getLibraryStartDate(shiftedStartDate), [shiftedStartDate]);
+  const weekCount = useMemo(() => getWeekCount(libStartDate, shiftedEndDate), [libStartDate, shiftedEndDate]);
 
   const computedRectSize = useMemo(() => {
     if (!options.autoRectSize) {
@@ -340,9 +340,16 @@ export const CalendarHeatmapPanel: React.FC<Props> = ({
           fill: currentColor;
         }
 
-        /* Correct week labels off placement */
+        /*
+         * Center week labels vertically in each row. The library places the
+         * baseline at rowTop + rectSize + space - 5; with the 11px font's glyph
+         * center ~4px above the baseline, the label center sits at
+         * rowTop + rectSize + space - 9, while the row center is rowTop +
+         * rectSize / 2. Keep the expression in this order so negative offsets
+         * render as a single minus sign (e.g. -19px, not --19px).
+         */
         > text.w-heatmap-week {
-          transform: translateY(-${computedRectSize / 2 + options.space / 2}px);
+          transform: translateY(${9 - computedRectSize / 2 - options.space}px);
         }
       `,
       legend: css`
@@ -366,7 +373,6 @@ export const CalendarHeatmapPanel: React.FC<Props> = ({
     [theme, options.radius, title, options.space, computedRectSize]
   );
 
-  const libStartDate = useMemo(() => getLibraryStartDate(shiftedStartDate), [shiftedStartDate]);
   const libEndOfDayDate = useMemo(() => endOfDay(shiftedEndDate), [shiftedEndDate]);
 
   if (data.series.length === 0) {
@@ -395,7 +401,7 @@ export const CalendarHeatmapPanel: React.FC<Props> = ({
         panelColors={colors}
         rectRender={(props, cell) => {
           const typedCell = cell as unknown as HeatmapValue;
-          const date = typedCell.originalDate ?? formatDate(reverseShift(options.weekStart, typedCell.date), timeZone);
+          const date = typedCell.originalDate ?? formatReverseShiftDate(options.weekStart, typedCell.date);
           const originalCount = countByOriginalDate.get(typedCell.originalDate);
           const tooltipContent =
             originalCount !== undefined

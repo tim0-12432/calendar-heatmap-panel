@@ -1351,3 +1351,509 @@ test(
     ).toBe(dashboardRangeBounds.last);
   }
 );
+
+type WeekLabelRowGeometry = {
+  labels: Array<{ index: number; text: string; centerY: number; transform: string }>;
+  rowCenters: Array<number | undefined>;
+  cellWidth: number;
+  cellHeight: number;
+};
+
+async function getWeekLabelRowGeometry(page: Page): Promise<WeekLabelRowGeometry | null> {
+  return page.evaluate(
+    ({ heatmapSelector, cellSelector, weekLabelSelector }) => {
+      const svg = document.querySelector(heatmapSelector);
+      if (!svg) {
+        return null;
+      }
+
+      const labels = Array.from(svg.querySelectorAll(weekLabelSelector)).map((node, index) => {
+        const rect = node.getBoundingClientRect();
+        return {
+          index,
+          text: node.textContent?.trim() ?? '',
+          centerY: rect.top + rect.height / 2,
+          transform: window.getComputedStyle(node).transform,
+        };
+      });
+
+      const rowCenters: Array<number | undefined> = [];
+      for (let row = 0; row < 7; row++) {
+        const cell = svg.querySelector(`${cellSelector}[data-row="${row}"]`);
+        if (!cell) {
+          continue;
+        }
+        const rect = cell.getBoundingClientRect();
+        rowCenters[row] = rect.top + rect.height / 2;
+      }
+
+      const firstCell = svg.querySelector(cellSelector);
+      const firstCellRect = firstCell?.getBoundingClientRect();
+
+      return {
+        labels,
+        rowCenters,
+        cellWidth: firstCellRect?.width ?? 0,
+        cellHeight: firstCellRect?.height ?? 0,
+      };
+    },
+    {
+      heatmapSelector: HEATMAP_SELECTOR,
+      cellSelector: HEATMAP_CELL_SELECTOR,
+      weekLabelSelector: WEEK_LABEL_SELECTOR,
+    }
+  );
+}
+
+async function expectWeekLabelsVerticallyAligned(page: Page, context: string): Promise<WeekLabelRowGeometry> {
+  const geometry = await getWeekLabelRowGeometry(page);
+  expect(geometry, `Expected a rendered heatmap SVG for ${context}.`).not.toBeNull();
+
+  const checkedLabels = (geometry?.labels ?? []).filter((label) => geometry?.rowCenters[label.index] !== undefined);
+  expect(
+    checkedLabels.length,
+    `Expected at least two rendered rows to compare labels for ${context}.`
+  ).toBeGreaterThanOrEqual(2);
+
+  for (const label of checkedLabels) {
+    expect(
+      label.transform,
+      `Expected weekday label "${label.text}" for ${context} to have a valid non-empty computed transform.`
+    ).not.toBe('none');
+    expect(
+      label.transform,
+      `Expected weekday label "${label.text}" for ${context} to have a valid translateY matrix transform.`
+    ).toMatch(/^matrix\(1, 0, 0, 1, 0, -?\d+(?:\.\d+)?\)$/);
+  }
+
+  const misalignedLabels = checkedLabels
+    .map((label) => {
+      const rowCenter = geometry?.rowCenters[label.index] as number;
+      return {
+        ...label,
+        rowCenter,
+        delta: label.centerY - rowCenter,
+      };
+    })
+    .filter((entry) => Number.isNaN(entry.delta) || Math.abs(entry.delta) > 3);
+
+  expect(misalignedLabels, `Weekday labels for ${context} should align vertically with their own data rows.`).toEqual(
+    []
+  );
+
+  return geometry as WeekLabelRowGeometry;
+}
+
+type CellLayout = {
+  row: number;
+  column: number;
+  rowLabel: string;
+  cellCount: number;
+};
+
+async function getCellLayout(page: Page, cellDate: string): Promise<CellLayout | null> {
+  return page.evaluate(
+    ({ heatmapSelector, cellSelector, weekLabelSelector, cellDate }) => {
+      const svg = document.querySelector(heatmapSelector);
+      if (!svg) {
+        return null;
+      }
+      const labels = Array.from(svg.querySelectorAll(weekLabelSelector)).map((node) => node.textContent?.trim() ?? '');
+      const cells = svg.querySelectorAll(`${cellSelector}[data-date="${cellDate}"]`);
+      const cell = cells[0];
+      if (!cell) {
+        return null;
+      }
+      const row = Number(cell.getAttribute('data-row'));
+      const column = Number(cell.getAttribute('data-column'));
+      return {
+        row,
+        column,
+        rowLabel: labels[row] ?? '',
+        cellCount: cells.length,
+      };
+    },
+    {
+      heatmapSelector: HEATMAP_SELECTOR,
+      cellSelector: HEATMAP_CELL_SELECTOR,
+      weekLabelSelector: WEEK_LABEL_SELECTOR,
+      cellDate,
+    }
+  );
+}
+
+async function expectCellTooltip(page: Page, cellDate: string, expectedTooltip: string) {
+  const targetCell = page.locator(`${HEATMAP_SELECTOR} ${HEATMAP_CELL_SELECTOR}[data-date="${cellDate}"]`);
+  await expect(targetCell, `Expected exactly one rendered cell for ${cellDate}.`).toHaveCount(1);
+  await dismissAnnouncements(page);
+  await hoverWithBannerRetry(targetCell);
+  const tooltip = page.getByText(expectedTooltip, { exact: true });
+  await expect(tooltip.first()).toBeVisible({ timeout: EXPECT_TIMEOUT });
+  await page.mouse.move(0, 0);
+  await expect.poll(async () => tooltip.count(), { timeout: EXPECT_TIMEOUT }).toBe(0);
+}
+
+const REPORTER_SCENARIO_ROWS = (() => {
+  const rows: Array<{ date: string; value: number }> = [];
+  const start = Date.parse('2026-09-01T00:00:00Z');
+  const end = Date.parse('2026-12-14T00:00:00Z');
+  for (let timestamp = start, index = 0; timestamp <= end; timestamp += 86_400_000, index++) {
+    const date = new Date(timestamp).toISOString().slice(0, 10);
+    let value = (index * 7) % 60;
+    if (date === '2026-12-06') {
+      value = 64;
+    } else if (date === '2026-12-13') {
+      value = 15;
+    } else if (date === '2026-12-14') {
+      value = 11;
+    }
+    rows.push({ date, value });
+  }
+  return rows;
+})();
+
+const REPORTER_SCENARIO_VALUE_BY_DATE = new Map(REPORTER_SCENARIO_ROWS.map((row) => [row.date, row.value]));
+
+const REPORTER_SCENARIO_CSV_CONTENT = [
+  'time,value',
+  ...REPORTER_SCENARIO_ROWS.map((row) => `${row.date}T00:00:00Z,${row.value}`),
+].join('\n');
+
+// 15. Issue #100: weekday labels align with their rows and date-only tooltips
+// stay on their calendar day when the browser timezone differs from the
+// dashboard timezone (browser Europe/Berlin, dashboard UTC).
+test.describe('issue 100: weekday label alignment and date-only timezone handling', () => {
+  test.use({ timezoneId: 'Europe/Berlin' });
+
+  test(
+    'weekday labels align with their rows and rendered cells carry correct tooltip dates',
+    { timeout: INTERACTION_TEST_TIMEOUT },
+    async ({ readProvisionedDashboard, request, page }) => {
+      const provisionedDashboard = await readProvisionedDashboard({ fileName: DASHBOARD_FILE });
+      const issueCsvContent = ['time,value', '2026-12-13T00:00:00Z,1', '2026-12-14T00:00:00Z,2'].join('\n');
+
+      const scenarios = [
+        {
+          weekStart: 'sunday',
+          labels: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+          expectedCells: [
+            { cellDate: '2026/12/13', tooltip: '2026/12/13: 1' },
+            { cellDate: '2026/12/14', tooltip: '2026/12/14: 2' },
+          ],
+          emptyCell: null,
+        },
+        {
+          weekStart: 'monday',
+          labels: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+          expectedCells: [
+            { cellDate: '2026/12/12', tooltip: '2026/12/13: 1' },
+            { cellDate: '2026/12/13', tooltip: '2026/12/14: 2' },
+          ],
+          emptyCell: { cellDate: '2026/12/11', tooltip: '2026/12/12: No data' },
+        },
+        {
+          weekStart: 'saturday',
+          labels: ['Sat', 'Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri'],
+          expectedCells: [
+            { cellDate: '2026/12/14', tooltip: '2026/12/13: 1' },
+            { cellDate: '2026/12/15', tooltip: '2026/12/14: 2' },
+          ],
+          emptyCell: { cellDate: '2026/12/13', tooltip: '2026/12/12: No data' },
+        },
+      ] as const;
+
+      for (const scenario of scenarios) {
+        const uid = await createTemporaryDashboardWithOverrides({
+          panelId: PANEL_WITH_DATA_ID,
+          overrides: {
+            useTimeRangeOfData: true,
+            weekStart: scenario.weekStart,
+            autoRectSize: false,
+            rectSize: 11,
+            space: 3,
+            showWeekLabels: true,
+            showMonthLabels: false,
+            showLegend: false,
+            showTooltip: true,
+          },
+          provisionedDashboard,
+          request,
+          transform: (dashboard) => {
+            dashboard.timezone = 'UTC';
+            dashboard.time = { from: '2026-12-13T00:00:00Z', to: '2026-12-15T00:00:00Z' };
+            const panel = findPanelInDashboard(dashboard, PANEL_WITH_DATA_ID);
+            panel.targets = [
+              {
+                datasource: {
+                  type: 'grafana-testdata-datasource',
+                  uid: 'trlxrdZVk',
+                },
+                refId: 'A',
+                scenarioId: 'csv_content',
+                csvContent: issueCsvContent,
+              },
+            ];
+          },
+        });
+        tempDashboardUids.add(uid);
+
+        const cells = await openViewModeHeatmapCells({ uid, page });
+        await expect(cells.first()).toBeVisible({ timeout: EXPECT_TIMEOUT });
+
+        await expect
+          .poll(async () => (await getWeekLabelRowGeometry(page))?.labels.length ?? 0, {
+            timeout: VIEW_MODE_READY_TIMEOUT,
+          })
+          .toBe(7);
+
+        const geometry = await expectWeekLabelsVerticallyAligned(page, `weekStart=${scenario.weekStart}`);
+        expect(
+          geometry.labels.map((label) => label.text),
+          `Weekday labels for weekStart=${scenario.weekStart} should be rotated to match the configured week start.`
+        ).toEqual(scenario.labels);
+        expect(
+          geometry.labels.every((label) => label.transform === 'matrix(1, 0, 0, 1, 0, 0.5)'),
+          `Expected rectSize=11 space=3 labels to apply a valid +0.5px transform; got ${JSON.stringify(
+            geometry.labels.map((label) => label.transform)
+          )}`
+        ).toBe(true);
+
+        const tooltipChecks = scenario.emptyCell
+          ? [...scenario.expectedCells, scenario.emptyCell]
+          : [...scenario.expectedCells];
+        const weekdayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+        for (const check of tooltipChecks) {
+          const targetCell = page.locator(
+            `${HEATMAP_SELECTOR} ${HEATMAP_CELL_SELECTOR}[data-date="${check.cellDate}"]`
+          );
+          await expect(
+            targetCell,
+            `Expected exactly one rendered cell for ${check.cellDate} (weekStart=${scenario.weekStart}).`
+          ).toHaveCount(1);
+
+          const cellRow = await targetCell.getAttribute('data-row');
+          expect(cellRow, `Expected a data-row attribute on cell ${check.cellDate}.`).not.toBeNull();
+          const originalDate = check.tooltip.slice(0, 10).replaceAll('/', '-');
+          const expectedWeekdayLabel = weekdayNames[new Date(`${originalDate}T00:00:00Z`).getUTCDay()];
+          expect(
+            geometry?.labels[Number(cellRow)]?.text,
+            `Expected cell ${check.cellDate} (original ${originalDate}) to sit in the ${expectedWeekdayLabel} row for weekStart=${scenario.weekStart}.`
+          ).toBe(expectedWeekdayLabel);
+
+          await dismissAnnouncements(page);
+          await hoverWithBannerRetry(targetCell);
+          const tooltip = page.getByText(check.tooltip, { exact: true });
+          await expect(tooltip.first()).toBeVisible({ timeout: EXPECT_TIMEOUT });
+          await page.mouse.move(0, 0);
+          await expect.poll(async () => tooltip.count(), { timeout: EXPECT_TIMEOUT }).toBe(0);
+        }
+      }
+    }
+  );
+
+  test(
+    'reporter scenario across DST with large cells keeps labels aligned and cells in correct rows/columns',
+    { timeout: INTERACTION_TEST_TIMEOUT },
+    async ({ readProvisionedDashboard, request, page }) => {
+      const provisionedDashboard = await readProvisionedDashboard({ fileName: DASHBOARD_FILE });
+      const uid = await createTemporaryDashboardWithOverrides({
+        panelId: PANEL_WITH_DATA_ID,
+        overrides: {
+          useTimeRangeOfData: true,
+          weekStart: 'monday',
+          autoRectSize: true,
+          rectSize: 11,
+          space: 3,
+          showWeekLabels: true,
+          showMonthLabels: true,
+          showLegend: true,
+          showTooltip: true,
+        },
+        provisionedDashboard,
+        request,
+        transform: (dashboard) => {
+          dashboard.timezone = 'UTC';
+          dashboard.time = { from: '2026-08-01T00:00:00Z', to: '2026-12-31T23:59:59Z' };
+          const panel = findPanelInDashboard(dashboard, PANEL_WITH_DATA_ID);
+          panel.gridPos = { h: 13, w: 24, x: 0, y: 0 };
+          panel.targets = [
+            {
+              datasource: {
+                type: 'grafana-testdata-datasource',
+                uid: 'trlxrdZVk',
+              },
+              refId: 'A',
+              scenarioId: 'csv_content',
+              csvContent: REPORTER_SCENARIO_CSV_CONTENT,
+            },
+          ];
+        },
+      });
+      tempDashboardUids.add(uid);
+
+      await page.setViewportSize({ width: 1600, height: 1000 });
+      const cells = await openViewModeHeatmapCells({ uid, page });
+      await expect(cells.first()).toBeVisible({ timeout: EXPECT_TIMEOUT });
+
+      await expect
+        .poll(async () => (await getWeekLabelRowGeometry(page))?.labels.length ?? 0, {
+          timeout: VIEW_MODE_READY_TIMEOUT,
+        })
+        .toBe(7);
+
+      const geometry = await expectWeekLabelsVerticallyAligned(page, 'reporter large-cell scenario');
+      expect(geometry.labels.map((label) => label.text)).toEqual(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']);
+      expect(
+        geometry.cellWidth,
+        'Expected autoRectSize to produce large cells (~50px) for the reporter layout.'
+      ).toBeGreaterThanOrEqual(45);
+      expect(geometry.cellWidth, 'Expected autoRectSize to keep cells below the 64px maximum.').toBeLessThanOrEqual(65);
+
+      const expectedCells = [
+        { sourceDate: '2026-10-24', dataDate: '2026/10/23', row: 5, column: 7, rowLabel: 'Sat' },
+        { sourceDate: '2026-10-25', dataDate: '2026/10/24', row: 6, column: 7, rowLabel: 'Sun' },
+        { sourceDate: '2026-10-26', dataDate: '2026/10/25', row: 0, column: 8, rowLabel: 'Mon' },
+        { sourceDate: '2026-12-06', dataDate: '2026/12/5', row: 6, column: 13, rowLabel: 'Sun' },
+        { sourceDate: '2026-12-13', dataDate: '2026/12/12', row: 6, column: 14, rowLabel: 'Sun' },
+        { sourceDate: '2026-12-14', dataDate: '2026/12/13', row: 0, column: 15, rowLabel: 'Mon' },
+      ];
+
+      for (const expected of expectedCells) {
+        const layout = await getCellLayout(page, expected.dataDate);
+        expect(
+          layout,
+          `Expected a rendered cell for ${expected.dataDate} (source ${expected.sourceDate}).`
+        ).not.toBeNull();
+        expect(
+          layout?.cellCount,
+          `Expected exactly one rendered cell for ${expected.dataDate} (source ${expected.sourceDate}).`
+        ).toBe(1);
+        expect(layout?.row, `Expected source ${expected.sourceDate} in data-row ${expected.row}.`).toBe(expected.row);
+        expect(layout?.column, `Expected source ${expected.sourceDate} in data-column ${expected.column}.`).toBe(
+          expected.column
+        );
+        expect(layout?.rowLabel, `Expected source ${expected.sourceDate} to sit in the ${expected.rowLabel} row.`).toBe(
+          expected.rowLabel
+        );
+
+        const expectedTooltip = `${expected.sourceDate.replaceAll('-', '/')}: ${REPORTER_SCENARIO_VALUE_BY_DATE.get(
+          expected.sourceDate
+        )}`;
+        await expectCellTooltip(page, expected.dataDate, expectedTooltip);
+      }
+    }
+  );
+
+  test(
+    'dashboard time range uses dashboard calendar dates when useTimeRangeOfData is false',
+    { timeout: INTERACTION_TEST_TIMEOUT },
+    async ({ readProvisionedDashboard, request, page }) => {
+      const provisionedDashboard = await readProvisionedDashboard({ fileName: DASHBOARD_FILE });
+      const uid = await createTemporaryDashboardWithOverrides({
+        panelId: PANEL_WITH_DATA_ID,
+        overrides: {
+          useTimeRangeOfData: false,
+          weekStart: 'sunday',
+          autoRectSize: false,
+          rectSize: 12,
+          space: 3,
+          showWeekLabels: true,
+          showMonthLabels: false,
+          showLegend: false,
+          showTooltip: true,
+        },
+        provisionedDashboard,
+        request,
+        transform: (dashboard) => {
+          dashboard.timezone = 'UTC';
+          dashboard.time = { from: '2026-12-13T00:00:00Z', to: '2026-12-14T23:59:59Z' };
+          const panel = findPanelInDashboard(dashboard, PANEL_WITH_DATA_ID);
+          panel.targets = [
+            {
+              datasource: {
+                type: 'grafana-testdata-datasource',
+                uid: 'trlxrdZVk',
+              },
+              refId: 'A',
+              scenarioId: 'csv_content',
+              csvContent: ['time,value', '2026-12-13T00:00:00Z,1', '2026-12-14T00:00:00Z,2'].join('\n'),
+            },
+          ];
+        },
+      });
+      tempDashboardUids.add(uid);
+
+      const cells = await openViewModeHeatmapCells({ uid, page });
+      await expect(cells.first()).toBeVisible({ timeout: EXPECT_TIMEOUT });
+
+      const bounds = await getRenderedCellDateBounds(cells);
+      expect(bounds, 'Expected the UTC dashboard range to render Dec 13 through Dec 14 only.').toEqual({
+        first: '2026-12-13',
+        last: '2026-12-14',
+      });
+      await expect(cells).toHaveCount(2);
+      await expect(
+        page.locator(`${HEATMAP_SELECTOR} ${HEATMAP_CELL_SELECTOR}[data-date="2026/12/15"]`),
+        'Expected no extra Dec 15 cell when the browser timezone (Europe/Berlin) is ahead of the UTC dashboard.'
+      ).toHaveCount(0);
+    }
+  );
+
+  test(
+    'small rectSize 6 space 1 keeps weekday labels centered with a valid transform',
+    { timeout: INTERACTION_TEST_TIMEOUT },
+    async ({ readProvisionedDashboard, request, page }) => {
+      const provisionedDashboard = await readProvisionedDashboard({ fileName: DASHBOARD_FILE });
+      const uid = await createTemporaryDashboardWithOverrides({
+        panelId: PANEL_WITH_DATA_ID,
+        overrides: {
+          useTimeRangeOfData: true,
+          weekStart: 'monday',
+          autoRectSize: false,
+          rectSize: 6,
+          space: 1,
+          showWeekLabels: true,
+          showMonthLabels: false,
+          showLegend: false,
+          showTooltip: true,
+        },
+        provisionedDashboard,
+        request,
+        transform: (dashboard) => {
+          dashboard.timezone = 'UTC';
+          dashboard.time = { from: '2026-12-13T00:00:00Z', to: '2026-12-15T00:00:00Z' };
+          const panel = findPanelInDashboard(dashboard, PANEL_WITH_DATA_ID);
+          panel.targets = [
+            {
+              datasource: {
+                type: 'grafana-testdata-datasource',
+                uid: 'trlxrdZVk',
+              },
+              refId: 'A',
+              scenarioId: 'csv_content',
+              csvContent: ['time,value', '2026-12-13T00:00:00Z,1', '2026-12-14T00:00:00Z,2'].join('\n'),
+            },
+          ];
+        },
+      });
+      tempDashboardUids.add(uid);
+
+      const cells = await openViewModeHeatmapCells({ uid, page });
+      await expect(cells.first()).toBeVisible({ timeout: EXPECT_TIMEOUT });
+      await expect
+        .poll(async () => (await getWeekLabelRowGeometry(page))?.labels.length ?? 0, {
+          timeout: VIEW_MODE_READY_TIMEOUT,
+        })
+        .toBe(7);
+
+      const geometry = await expectWeekLabelsVerticallyAligned(page, 'rectSize=6 space=1');
+      expect(
+        geometry.labels.every((label) => label.transform === 'matrix(1, 0, 0, 1, 0, 5)'),
+        `Expected rectSize=6 space=1 labels to apply a valid +5px transform; got ${JSON.stringify(
+          geometry.labels.map((label) => label.transform)
+        )}`
+      ).toBe(true);
+    }
+  );
+});
