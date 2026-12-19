@@ -29,10 +29,9 @@ Turn raw time-series data into an instantly readable, GitHub-style activity cale
 
 ## Quick start
 
-1. Install **Calendar Heatmap Panel** from the Grafana plugin catalog (recommended), or via Grafana CLI (`grafana-cli plugins install tim012432-calendarheatmap-panel`).
-2. Add the panel to any dashboard with time-series data.
-3. Choose an aggregation method and color scheme.
-4. Adjust cell size, spacing, labels, and legend to match your layout.
+1. Add the panel to any dashboard with time-series data.
+2. Choose an aggregation method and color scheme.
+3. Adjust cell size, spacing, labels, and legend to match your layout.
 
 You’ll have a calendar-style heatmap in minutes—no custom code required.
 
