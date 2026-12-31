@@ -27,12 +27,15 @@ overrides:
   react-router@>=6.0.0 <7.18.3: ^7.18.3
   papaparse@<5.7.1: ^5.7.1
   parse5@>=7.0.0 <8.1.1: ^8.1.1
+  js-yaml@>=3.0.0 <3.15.3: ^3.15.3
+  js-yaml@>=4.0.0 <4.3.3: ^4.3.3
 minimumReleaseAgeExclude:
   - dompurify@3.4.17 || 3.5.0
   - zod@4.6.6
   - cross-spawn@7.1.0 || 7.1.1
   - websocket-driver@0.8.0 || 0.8.1 || 0.8.2 || 0.8.3
-  - ws@8.23.0
+  - ws@8.23.0 || 8.23.2
   - react-router@7.18.3
   - papaparse@5.7.1
   - parse5@8.1.1
+  - js-yaml@3.15.3 || 4.3.3
