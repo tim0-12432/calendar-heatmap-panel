@@ -16,8 +16,12 @@
     },
     "links": [
       {
-        "name": "GitHub Repository",
+        "name": "repository",
         "url": "https://github.com/tim0-12432/calendar-heatmap-panel"
+      },
+      {
+        "name": "sponsorship",
+        "url": "https://ko-fi.com/tim0_12432"
       }
     ],
     "screenshots": [

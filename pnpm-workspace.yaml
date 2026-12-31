@@ -1,9 +1,11 @@
 minimumReleaseAge: 20160
 trustPolicy: no-downgrade
 trustPolicyExclude:
-  - 'semver@6.3.1'
   - 'chokidar@4.0.3'
-  - 'ua-parser-js@1.0.41'
+minimumReleaseAgeExclude:
+  - minimatch@11.0.31
+  - brace-expansion@5.1.6
+  - '@isaacs/nonrecursive-glob-match@1.1.14'
 registries:
   default: https://registry.npmjs.org/
 blockExoticSubdeps: false # because of react-data-grid
@@ -12,30 +14,26 @@ allowBuilds:
   '@swc/core': true
   esbuild: true
 overrides:
-  'nanoid@3.3.16': '3.3.18'
-  'js-yaml@4.3.0': '4.3.2'
-  'js-yaml@3.15.0': '3.15.2'
-  'fast-uri@3.1.4': '3.1.7'
-  'immutable@5.1.4': '5.1.9'
+  'fast-uri@>=3.0.0 <3.1.9': ^3.1.9
+  'immutable@>=5.0.0 <5.2.1': ^5.2.1
   'js-cookie@2.2.1': '3.0.8' # weird jump, but necessary because of old react-use
-  'dompurify@3.3.0': '3.4.17'
-  'source-map-js@1.2.1': '1.2.2'
-  'brace-expansion@1.1.18': '1.1.20'
-  'brace-expansion@5.0.9': '5.0.11'
-  'zod@4.4.3': '4.6.6'
+  'brace-expansion@>=1.0.0 <1.1.22': ^1.1.22
+  'brace-expansion@>=5.0.0 <5.0.12': ^5.0.12
+  'uuid@>=11.0.0 <11.1.1': ^11.1.1
+  'qs@>=6.0.0 <6.16.1': ^6.16.1
+  'moment@>=2.0.0 <2.31.0': ^2.31.0
+  'postcss-selector-parser@>=7.0.0 <7.1.8': ^7.1.8
+  'minimatch@>=7.0.0 <11.0.25': ^11.0.25
+  'i18next@<26.3.4': ^26.3.4
+  'glob@>=9.0.0 <15.0.5': ^15.0.5
+  'terser@>=5.0.0 <5.51.3': ^5.51.3
+  'semver@>=6.0.0 <6.3.2': ^6.3.2
+  'semver@>=7.0.0 <7.8.6': ^7.8.6
+  'ua-parser-js@>=1.0.0 <1.0.42': ^1.0.42
+  'serialize-javascript@>=7.0.0 <7.1.3': ^7.1.3
   dompurify@<3.5.0: ^3.5.0
-  react-router@>=6.0.0 <7.18.3: ^7.18.3
-  papaparse@<5.7.1: ^5.7.1
+  react-router@>=6.0.0 <7.18.8: ^7.18.8
+  papaparse@<5.7.2: ^5.7.2
   parse5@>=7.0.0 <8.1.1: ^8.1.1
   js-yaml@>=3.0.0 <3.15.3: ^3.15.3
   js-yaml@>=4.0.0 <4.3.3: ^4.3.3
-minimumReleaseAgeExclude:
-  - dompurify@3.4.17 || 3.5.0
-  - zod@4.6.6
-  - cross-spawn@7.1.0 || 7.1.1
-  - websocket-driver@0.8.0 || 0.8.1 || 0.8.2 || 0.8.3
-  - ws@8.23.0 || 8.23.2
-  - react-router@7.18.3
-  - papaparse@5.7.1
-  - parse5@8.1.1
-  - js-yaml@3.15.3 || 4.3.3
